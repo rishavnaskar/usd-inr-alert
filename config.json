@@ -1,0 +1,10 @@
+{
+  "triggers": [
+    94.0,
+    94.5,
+    95.0
+  ],
+  "heads_up_gap": 0.2,
+  "rearm_gap": 0.25,
+  "fee_pct": 0.5
+}

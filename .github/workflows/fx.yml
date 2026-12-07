@@ -1,0 +1,44 @@
+name: usd-inr
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+    - cron: "30 5,10,15 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [check, digest, test, status]
+        default: check
+
+concurrency:
+  group: usd-inr
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || (github.event.schedule == '30 5,10,15 * * *' && 'digest' || 'check') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run ${{ env.MODE }}
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: python3 fx_alert.py "$MODE"
+
+      - name: Save state
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json digest.json history.csv 2>/dev/null || true
+          git diff --cached --quiet && exit 0
+          git commit -qm "$MODE $(TZ=Asia/Kolkata date +'%d %b %H:%M') IST"
+          for i in 1 2 3; do git push -q && exit 0; git pull -q --rebase; done
+          exit 1

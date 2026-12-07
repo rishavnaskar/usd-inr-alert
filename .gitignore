@@ -1,0 +1,4 @@
+config.local.json
+fx_alert.log
+launchd.*
+__pycache__/
