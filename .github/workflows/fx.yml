@@ -1,9 +1,8 @@
 name: usd-inr
 
+# Scheduling moved to the Cloudflare Worker in worker/ (GitHub dropped most cron runs).
+# This stays as a manual fallback.
 on:
-  schedule:
-    - cron: "7,37 * * * *"
-    - cron: "30 5,10,15 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -23,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || (github.event.schedule == '30 5,10,15 * * *' && 'digest' || 'check') }}
+      MODE: ${{ inputs.mode }}
     steps:
       - uses: actions/checkout@v4
 

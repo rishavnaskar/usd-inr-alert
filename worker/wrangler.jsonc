@@ -1,0 +1,10 @@
+{
+  "name": "usd-inr-alert",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  // every 30 min; the :30 UTC runs at 05, 10 and 15 are the 11:00 / 16:00 / 21:00 IST digests
+  "triggers": { "crons": ["0,30 * * * *"] },
+  "kv_namespaces": [{ "binding": "FX", "id": "d012ad3a601c40c8b5ce8eb24c808061" }],
+  "vars": { "TRIGGERS": "94,94.5,95", "HEADS_UP_GAP": "0.2", "REARM_GAP": "0.25", "FEE_PCT": "0.5" },
+  "observability": { "enabled": true }
+}

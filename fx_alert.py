@@ -151,7 +151,7 @@ def check(cfg):
         key = "%.2f" % t
         if rate >= t and not state["fired"].get(key):
             hit = [float(k) for k in state["fired"] if state["fired"][k]] + [t]
-            body = ("Infinity rate is %.4f (≥ %.2f) as of %s IST.\n"
+            body = ("1 USD = ₹%.4f\nHit your %.2f trigger as of %s IST.\n"
                     "$1,000 → %s after the 0.5%% fee.\n"
                     "Open Infinity and withdraw if you want to lock it in." % (rate, t, asof.strftime("%H:%M"), fmt_inr(per_1000)))
             alert(cfg, "USD/INR hit %.2f 🎯" % t, body, urgent=True)
@@ -163,7 +163,7 @@ def check(cfg):
             state["heads_up"][key] = False
         elif gap and t - gap <= rate < t and not state["heads_up"].get(key) and not state["fired"].get(key):
             alert(cfg, "USD/INR nearing %.2f" % t,
-                  "Infinity rate is %.4f, %.2f away from your %.2f trigger (as of %s IST)." % (
+                  "1 USD = ₹%.4f\n%.2f away from your %.2f trigger (as of %s IST)." % (
                       rate, t - rate, t, asof.strftime("%H:%M")), urgent=False)
             state["heads_up"][key] = True
         elif state["heads_up"].get(key) and not state["fired"].get(key) and rate < t - gap - rearm:
@@ -206,7 +206,7 @@ def digest(cfg):
             if r[0].startswith(today):
                 seen.append(float(r[1]))
     fee = cfg.get("fee_pct", 0.5) / 100
-    lines = ["As of %s IST · $1,000 → %s after fee" % (asof.strftime("%H:%M"), fmt_inr(1000 * rate * (1 - fee)))]
+    lines = ["1 USD = ₹%.4f" % rate, "As of %s IST · $1,000 → %s after fee" % (asof.strftime("%H:%M"), fmt_inr(1000 * rate * (1 - fee)))]
     if prev.get("rate"):
         d = rate - prev["rate"]
         lines.append("%s%.4f since %s update" % ("▲ +" if d > 0 else "▼ " if d < 0 else "■ ", d, prev.get("label", "last")))

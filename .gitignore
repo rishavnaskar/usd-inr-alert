@@ -3,3 +3,5 @@ fx_alert.log
 launchd.*
 __pycache__/
 launchd-off/
+node_modules/
+.wrangler/
