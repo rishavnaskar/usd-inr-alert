@@ -42,7 +42,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ntfy.sh rate-limits by IP and Workers share egress IPs, so 429s happen: retry, then queue for the next run.
 async function send(env, msg) {
-  for (const wait of [0, 3000, 10000, 25000]) {
+  for (const wait of [0, 3000, 10000]) {
     if (wait) await sleep(wait);
     try {
       await ntfy(env, msg.title, msg.body, msg.priority);
@@ -51,7 +51,24 @@ async function send(env, msg) {
       console.log(`push failed: ${e.message}`);
     }
   }
-  return false;
+  return relay(env, msg);
+}
+
+// Hand the push to GitHub Actions (workflow relay.yml), whose runners don't share Cloudflare's IPs.
+async function relay(env, msg) {
+  if (!env.GH_TOKEN) return false;
+  const res = await fetch(`https://api.github.com/repos/${env.GH_REPO}/actions/workflows/relay.yml/dispatches`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${env.GH_TOKEN}`,
+      Accept: "application/vnd.github+json",
+      "User-Agent": "fx-alert/1.0",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+    body: JSON.stringify({ ref: "main", inputs: { title: msg.title, message: msg.body, priority: String(msg.priority) } }),
+  });
+  console.log(`relay via GitHub: HTTP ${res.status}`);
+  return res.status === 204;
 }
 
 let outbox = [];
@@ -170,6 +187,8 @@ export default {
     const mode = url.searchParams.get("mode");
     if (mode) {
       if (url.searchParams.get("key") !== env.NTFY_TOPIC) return new Response("forbidden", { status: 403 });
+      if (mode === "relay")
+        return Response.json({ relayed: await relay(env, { title: "USD/INR relay test", body: "Sent through the GitHub relay, used when ntfy refuses Cloudflare's IPs.", priority: 4 }) });
       if (!["check", "digest", "test"].includes(mode)) return new Response("bad mode", { status: 400 });
       return Response.json(await run(env, mode));
     }
