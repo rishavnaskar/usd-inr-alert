@@ -39,36 +39,71 @@ async function ntfy(env, title, message, priority) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const esc = (t) => t.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
-// ntfy.sh rate-limits by IP and Workers share egress IPs, so 429s happen: retry, then queue for the next run.
+let tgChat = null;
+
+async function telegram(env, method, payload) {
+  const res = await fetch(`https://api.telegram.org/bot${env.TG_TOKEN}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!data.ok) {
+    const err = new Error(`telegram ${method}: ${res.status} ${data.description || ""}`);
+    err.retryAfter = data.parameters?.retry_after;
+    throw err;
+  }
+  return data.result;
+}
+
+const tgSend = (env, msg) =>
+  telegram(env, "sendMessage", {
+    chat_id: tgChat,
+    text: `<b>${esc(msg.priority >= 5 ? "🚨 " + msg.title : msg.title)}</b>\n${esc(msg.body)}`,
+    parse_mode: "HTML",
+    link_preview_options: { is_disabled: true },
+    reply_markup: { inline_keyboard: [[{ text: "Open Infinity", url: "https://dashboard.infinityapp.in/" }]] },
+  });
+
+// Telegram limits per bot, not per IP, so it is the main channel; ntfy (IP-limited on Workers) is the fallback.
 async function send(env, msg) {
+  if (env.TG_TOKEN && tgChat) {
+    for (let i = 0; i < 3; i++) {
+      try {
+        await tgSend(env, msg);
+        return true;
+      } catch (e) {
+        console.log(`telegram failed: ${e.message}`);
+        await sleep(Math.min((e.retryAfter || 3) * 1000, 20000));
+      }
+    }
+  }
   for (const wait of [0, 3000, 10000]) {
     if (wait) await sleep(wait);
     try {
       await ntfy(env, msg.title, msg.body, msg.priority);
       return true;
     } catch (e) {
-      console.log(`push failed: ${e.message}`);
+      console.log(`ntfy failed: ${e.message}`);
     }
   }
-  return relay(env, msg);
+  return false;
 }
 
-// Hand the push to GitHub Actions (workflow relay.yml), whose runners don't share Cloudflare's IPs.
-async function relay(env, msg) {
-  if (!env.GH_TOKEN) return false;
-  const res = await fetch(`https://api.github.com/repos/${env.GH_REPO}/actions/workflows/relay.yml/dispatches`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${env.GH_TOKEN}`,
-      Accept: "application/vnd.github+json",
-      "User-Agent": "fx-alert/1.0",
-      "X-GitHub-Api-Version": "2022-11-28",
-    },
-    body: JSON.stringify({ ref: "main", inputs: { title: msg.title, message: msg.body, priority: String(msg.priority) } }),
-  });
-  console.log(`relay via GitHub: HTTP ${res.status}`);
-  return res.status === 204;
+// Finds the chat of whoever last messaged the bot and saves it as the alert destination.
+async function linkTelegram(env) {
+  if (!env.TG_TOKEN) return { linked: false, reason: "TG_TOKEN secret not set" };
+  const updates = await telegram(env, "getUpdates", { limit: 100, allowed_updates: ["message"] });
+  const chat = updates.map((u) => u.message?.chat).filter((c) => c?.type === "private").pop();
+  if (!chat) return { linked: false, reason: "no message found: send /start to the bot, then retry" };
+  const state = await loadState(env);
+  state.tg_chat = chat.id;
+  await env.FX.put("state", JSON.stringify(state));
+  tgChat = chat.id;
+  await tgSend(env, { title: "USD/INR alerts linked", body: "This chat now gets your rate updates (11:00, 16:00, 21:00 IST) and the 94 / 94.5 / 95 alerts.", priority: 4 });
+  return { linked: true, name: chat.first_name };
 }
 
 let outbox = [];
@@ -162,14 +197,15 @@ async function digest(env, cfg, state, r) {
 async function run(env, mode) {
   const cfg = config(env);
   const state = await loadState(env);
+  tgChat = state.tg_chat || null;
   outbox = [];
   await flushOutbox(env, state);
   const r = await check(env, cfg, state);
   if (mode === "digest") await digest(env, cfg, state, r);
   if (mode === "test")
     await alert(env, "USD/INR alert test",
-      r ? `${usd1(r.rate)}\nWatcher is live on Cloudflare (rate as of ${hhmm(r.asof)} IST). Triggers: ${cfg.triggers.map((t) => t.toFixed(2)).join(", ")}`
-        : "Watcher is live on Cloudflare, but Infinity's rate couldn't be read just now.", false);
+      r ? `${usd1(r.rate)}\nWatcher is live (rate as of ${hhmm(r.asof)} IST). Triggers: ${cfg.triggers.map((t) => t.toFixed(2)).join(", ")}`
+        : "Watcher is live, but Infinity's rate couldn't be read just now.", false);
   state.outbox = outbox;
   await env.FX.put("state", JSON.stringify(state));
   return { queued: outbox.length, state, rate: r && { rate: r.rate, asof: r.asof.toISOString().slice(0, 16), source: r.source } };
@@ -187,8 +223,7 @@ export default {
     const mode = url.searchParams.get("mode");
     if (mode) {
       if (url.searchParams.get("key") !== env.NTFY_TOPIC) return new Response("forbidden", { status: 403 });
-      if (mode === "relay")
-        return Response.json({ relayed: await relay(env, { title: "USD/INR relay test", body: "Sent through the GitHub relay, used when ntfy refuses Cloudflare's IPs.", priority: 4 }) });
+      if (mode === "link") return Response.json(await linkTelegram(env));
       if (!["check", "digest", "test"].includes(mode)) return new Response("bad mode", { status: 400 });
       return Response.json(await run(env, mode));
     }
