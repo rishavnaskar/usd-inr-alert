@@ -38,10 +38,38 @@ async function ntfy(env, title, message, priority) {
   if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
 }
 
-const alert = (env, title, body, urgent) => {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ntfy.sh rate-limits by IP and Workers share egress IPs, so 429s happen: retry, then queue for the next run.
+async function send(env, msg) {
+  for (const wait of [0, 3000, 10000, 25000]) {
+    if (wait) await sleep(wait);
+    try {
+      await ntfy(env, msg.title, msg.body, msg.priority);
+      return true;
+    } catch (e) {
+      console.log(`push failed: ${e.message}`);
+    }
+  }
+  return false;
+}
+
+let outbox = [];
+
+async function alert(env, title, body, urgent) {
   console.log(`ALERT: ${title} | ${body.replaceAll("\n", " / ")}`);
-  return ntfy(env, title, body, urgent ? 5 : 4);
-};
+  const msg = { title, body, priority: urgent ? 5 : 4, at: hhmm(ist()) };
+  if (!(await send(env, msg))) outbox.push(msg);
+}
+
+async function flushOutbox(env, state) {
+  const queued = (state.outbox || []).slice(-10);
+  state.outbox = [];
+  for (const m of queued) {
+    const delayed = { ...m, title: `${m.title} (delayed, from ${m.at} IST)` };
+    if (!(await send(env, delayed))) outbox.push(m);
+  }
+}
 
 async function loadState(env) {
   return (await env.FX.get("state", "json")) || { fired: {}, heads_up: {}, failures: 0 };
@@ -117,14 +145,17 @@ async function digest(env, cfg, state, r) {
 async function run(env, mode) {
   const cfg = config(env);
   const state = await loadState(env);
+  outbox = [];
+  await flushOutbox(env, state);
   const r = await check(env, cfg, state);
   if (mode === "digest") await digest(env, cfg, state, r);
   if (mode === "test")
     await alert(env, "USD/INR alert test",
       r ? `${usd1(r.rate)}\nWatcher is live on Cloudflare (rate as of ${hhmm(r.asof)} IST). Triggers: ${cfg.triggers.map((t) => t.toFixed(2)).join(", ")}`
         : "Watcher is live on Cloudflare, but Infinity's rate couldn't be read just now.", false);
+  state.outbox = outbox;
   await env.FX.put("state", JSON.stringify(state));
-  return { state, rate: r && { rate: r.rate, asof: r.asof.toISOString().slice(0, 16), source: r.source } };
+  return { queued: outbox.length, state, rate: r && { rate: r.rate, asof: r.asof.toISOString().slice(0, 16), source: r.source } };
 }
 
 export default {
