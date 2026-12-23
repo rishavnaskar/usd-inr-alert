@@ -15,6 +15,7 @@ function config(env) {
     gap: Number(env.HEADS_UP_GAP),
     rearm: Number(env.REARM_GAP),
     fee: Number(env.FEE_PCT) / 100,
+    step: Number(env.MOVE_STEP || 0),
   };
 }
 
@@ -107,11 +108,13 @@ async function linkTelegram(env) {
 }
 
 let outbox = [];
+let sentCount = 0;
 
 async function alert(env, title, body, urgent) {
   console.log(`ALERT: ${title} | ${body.replaceAll("\n", " / ")}`);
   const msg = { title, body, priority: urgent ? 5 : 4, at: hhmm(ist()) };
-  if (!(await send(env, msg))) outbox.push(msg);
+  if (await send(env, msg)) sentCount++;
+  else outbox.push(msg);
 }
 
 async function flushOutbox(env, state) {
@@ -127,7 +130,7 @@ async function loadState(env) {
   return (await env.FX.get("state", "json")) || { fired: {}, heads_up: {}, failures: 0 };
 }
 
-async function check(env, cfg, state) {
+async function check(env, cfg, state, mode) {
   let r;
   try {
     r = await infinityRate();
@@ -148,6 +151,7 @@ async function check(env, cfg, state) {
   state.high = Math.max(state.high, rate);
 
   const per1000 = 1000 * rate * (1 - cfg.fee);
+  const sentBefore = outbox.length + sentCount;
   for (const t of cfg.triggers) {
     const key = t.toFixed(2);
     const fired = state.fired[key];
@@ -167,6 +171,22 @@ async function check(env, cfg, state) {
     } else if (state.heads_up[key] && !fired && rate < t - cfg.gap - cfg.rearm) {
       state.heads_up[key] = false;
     }
+  }
+  const ref = state.move_ref ?? state.digest?.rate ?? rate;
+  const moved = rate - ref;
+  if (outbox.length + sentCount > sentBefore) {
+    state.move_ref = rate;
+  } else if (mode !== "digest" && cfg.step && Math.abs(moved) >= cfg.step) {
+    const up = moved > 0;
+    const next = cfg.triggers.find((t) => t > rate);
+    await alert(env, `USD/INR ${up ? "▲ up" : "▼ down"} ${Math.abs(moved).toFixed(2)} · ${rate.toFixed(4)}`,
+      [usd1(rate),
+       `${up ? "Up" : "Down"} ${Math.abs(moved).toFixed(4)} from ${ref.toFixed(4)} (${state.move_ref_at || "last update"}) · as of ${hhmm(asof)} IST`,
+       `$1,000 → ${inr(per1000)} after fee`,
+       `Today: low ${state.low.toFixed(4)} · high ${state.high.toFixed(4)}`,
+       next ? `Next trigger ${next.toFixed(2)} in ${(next - rate).toFixed(2)}` : "All triggers reached"].join("\n"), false);
+    state.move_ref = rate;
+    state.move_ref_at = `${hhmm(ist())} IST`;
   }
   Object.assign(state, { last_rate: rate, last_asof: asof.toISOString().slice(0, 16), last_check: ist().toISOString().slice(0, 16) });
   console.log(`Infinity ${rate.toFixed(4)} as of ${hhmm(asof)} IST (${r.source})`);
@@ -192,6 +212,8 @@ async function digest(env, cfg, state, r) {
   lines.push("Triggers: " + (left.length ? left.join(", ") : "all reached"));
   await alert(env, `USD/INR ${rate.toFixed(4)} · ${label} update`, lines.join("\n"), false);
   state.digest = { rate, label, at: ist().toISOString().slice(0, 16) };
+  state.move_ref = rate;
+  state.move_ref_at = `${label} update`;
 }
 
 async function run(env, mode) {
@@ -199,8 +221,9 @@ async function run(env, mode) {
   const state = await loadState(env);
   tgChat = state.tg_chat || null;
   outbox = [];
+  sentCount = 0;
   await flushOutbox(env, state);
-  const r = await check(env, cfg, state);
+  const r = await check(env, cfg, state, mode);
   if (mode === "digest") await digest(env, cfg, state, r);
   if (mode === "test")
     await alert(env, "USD/INR alert test",
