@@ -16,7 +16,56 @@ function config(env) {
     rearm: Number(env.REARM_GAP),
     fee: Number(env.FEE_PCT) / 100,
     step: Number(env.MOVE_STEP || 0),
+    rallyMin: Number(env.RALLY_MIN || 0),
   };
+}
+
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const dmy = (ms) => { const d = ist(ms); return `${d.getUTCDate()} ${MON[d.getUTCMonth()]}`; };
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+
+// Follows the current upswing: its base (low), its peak, and how far the rate has fallen back from the peak.
+// Returns a warning when a real rally (>= rallyMin) starts giving ground, and a second one when half of it is gone.
+export function trackSwing(state, rate, now, cfg) {
+  const fresh = () => ({ low: rate, low_at: now, peak: rate, peak_at: now, warned: 0, below: 0 });
+  const sw = (state.swing ||= fresh());
+  if (rate < sw.low) { state.swing = fresh(); return null; }
+  if (rate >= sw.peak) { Object.assign(sw, { peak: rate, peak_at: now, warned: 0, below: 0 }); return null; }
+  const gain = sw.peak - sw.low;
+  if (!cfg.rallyMin || gain < cfg.rallyMin) return null;
+
+  const drop = sw.peak - rate;
+  const first = clamp(0.15 * gain, 0.12, 0.2);
+  const second = Math.max(0.5 * gain, first + 0.1);
+  const days = Math.max(1, Math.round((sw.peak_at - sw.low_at) / 86400000));
+  const per1000 = (r) => 1000 * r * (1 - cfg.fee);
+  const facts = [
+    usd1(rate),
+    `Down ${drop.toFixed(2)} from the peak of ${sw.peak.toFixed(4)} (${dmy(sw.peak_at)}, ${hhmm(ist(sw.peak_at))} IST)`,
+    `The rise began at ${sw.low.toFixed(4)} on ${dmy(sw.low_at)}: +${gain.toFixed(2)} over ${days} day${days > 1 ? "s" : ""}, ${Math.round((100 * drop) / gain)}% now given back`,
+    `$1,000 → ${inr(per1000(rate))} after fee (${inr(per1000(sw.peak) - per1000(rate))} less than at the peak)`,
+  ];
+
+  if (sw.warned === 0) {
+    sw.below = drop >= first ? sw.below + 1 : 0;
+    // two checks in a row below the line, or one clearly through it, so a single blip doesn't count
+    if (sw.below >= 2 || drop >= 1.5 * first) {
+      if (drop >= second) {
+        state.swing = fresh();
+        return { title: `USD/INR dropped sharply from its peak · ${rate.toFixed(4)}`,
+                 body: [...facts, "At least half of the rise is already gone. I'm now watching for the next rise from here."].join("\n") };
+      }
+      sw.warned = 1;
+      return { title: `USD/INR falling from its peak · ${rate.toFixed(4)}`,
+               body: [...facts, `I'll warn again if it drops to ${(sw.peak - second).toFixed(2)}. A new high above ${sw.peak.toFixed(2)} cancels this.`].join("\n") };
+    }
+  } else if (drop >= second) {
+    const msg = { title: `USD/INR fall deepening · ${rate.toFixed(4)}`,
+                  body: [...facts, "At least half of the rise is gone. I'm now watching for the next rise from here."].join("\n") };
+    state.swing = fresh();
+    return msg;
+  }
+  return null;
 }
 
 async function infinityRate() {
@@ -172,6 +221,8 @@ async function check(env, cfg, state, mode) {
       state.heads_up[key] = false;
     }
   }
+  const turn = trackSwing(state, rate, Date.now(), cfg);
+  if (turn) await alert(env, turn.title, turn.body, true);
   const ref = state.move_ref ?? state.digest?.rate ?? rate;
   const moved = rate - ref;
   if (outbox.length + sentCount > sentBefore) {
@@ -208,6 +259,9 @@ async function digest(env, cfg, state, r) {
     lines.push(`${d > 0 ? "▲ +" : d < 0 ? "▼ " : "■ "}${d.toFixed(4)} since ${prev.label || "last"} update`);
   }
   if (state.high > state.low) lines.push(`Today: low ${state.low.toFixed(4)} · high ${state.high.toFixed(4)}`);
+  const sw = state.swing;
+  if (sw && cfg.rallyMin && sw.peak - sw.low >= cfg.rallyMin)
+    lines.push(`Rising since ${dmy(sw.low_at)} (${sw.low.toFixed(2)}): peak ${sw.peak.toFixed(4)} on ${dmy(sw.peak_at)}${sw.warned ? ", now falling back" : ""}`);
   const left = cfg.triggers.filter((t) => t > rate).map((t) => `${t.toFixed(2)} in ${(t - rate).toFixed(2)}`);
   lines.push("Triggers: " + (left.length ? left.join(", ") : "all reached"));
   await alert(env, `USD/INR ${rate.toFixed(4)} · ${label} update`, lines.join("\n"), false);
